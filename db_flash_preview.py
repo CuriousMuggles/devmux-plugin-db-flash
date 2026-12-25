@@ -17,11 +17,27 @@ from urllib.parse import urlsplit
 import websockets
 
 ROOT = Path(__file__).resolve().parent
+
+
+def _main_root():
+    """定位主仓根：DEVMUX_MAIN_ROOT 优先，其次工作区同级 DevMux 与旧布局。"""
+    candidates = []
+    override = os.environ.get('DEVMUX_MAIN_ROOT', '').strip()
+    if override:
+        candidates.append(Path(override))
+    candidates += [ROOT.parents[1] / 'DevMux', ROOT.parents[1]]
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if (resolved / 'plugin_assets.py').is_file() and (resolved / 'plugin_sdk').is_dir():
+            return resolved
+    raise RuntimeError('无法定位主仓 plugin_assets；请设置 DEVMUX_MAIN_ROOT 指向 DevMux 主仓根目录')
+
+
 # 预览页与打包走同一套内联逻辑，SDK 样式与 token 都从 plugin_assets 来，
 # 否则独立预览里的 var(--bg-panel) 全部解析不到，看起来和正式包不一样。
-sys.path.insert(0, str(ROOT.parents[1]))
+sys.path.insert(0, str(_main_root()))
 
-from plugin_assets import build_frontend  # noqa: E402  (须先补好 ROOT.parent)
+from plugin_assets import build_frontend  # noqa: E402  (须先补好主仓路径)
 from db_flash import DBFlashService, SimulationExecutor  # noqa: E402
 
 RENDERER = ROOT

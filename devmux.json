@@ -1,0 +1,7 @@
+{
+  "id": "db-flash",
+  "host": {
+    "url": "https://github.com/CuriousMuggles/DevMux.git",
+    "revision": "master"
+  }
+}

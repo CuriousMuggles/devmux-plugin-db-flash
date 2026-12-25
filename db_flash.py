@@ -12,10 +12,59 @@ import shutil
 import subprocess
 import codecs
 import base64
+import ctypes
 import tempfile
 import time
 
 CREATE_NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+
+
+class ProcessTree:
+    """在脚本开始前加入 Job Object，避免取消时遗留子进程。"""
+    def __init__(self, proc):
+        self.proc, self.handle = proc, None
+        if os.name != 'nt':
+            return
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        kernel.SetInformationJobObject.restype = wintypes.BOOL
+        class BasicLimits(ctypes.Structure):
+            _fields_ = [('processTime', ctypes.c_longlong), ('jobTime', ctypes.c_longlong),
+                ('flags', wintypes.DWORD), ('minimum', ctypes.c_size_t), ('maximum', ctypes.c_size_t),
+                ('active', wintypes.DWORD), ('affinity', ctypes.c_size_t),
+                ('priority', wintypes.DWORD), ('scheduling', wintypes.DWORD)]
+        class Limits(ctypes.Structure):
+            _fields_ = [('basic', BasicLimits), ('io', ctypes.c_ulonglong * 6),
+                ('processMemory', ctypes.c_size_t), ('jobMemory', ctypes.c_size_t),
+                ('peakProcessMemory', ctypes.c_size_t), ('peakJobMemory', ctypes.c_size_t)]
+        self.kernel = kernel
+        self.handle = kernel.CreateJobObjectW(None, None)
+        limits = Limits()
+        limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE，崩溃也回收子进程。
+        if (not self.handle or not kernel.SetInformationJobObject(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+                or not kernel.AssignProcessToJobObject(self.handle, int(proc._handle))):
+            if self.handle:
+                kernel.CloseHandle(self.handle)
+            self.handle = None
+            proc.kill()
+            raise OSError(ctypes.get_last_error(), '无法建立 Windows 进程树隔离')
+
+    def kill(self):
+        if self.handle:
+            self.kernel.TerminateJobObject(self.handle, 1)
+        elif self.proc.poll() is None:
+            self.proc.kill()
+
+    def close(self):
+        if self.handle:
+            self.kernel.CloseHandle(self.handle)
 
 
 @dataclass(frozen=True)
@@ -712,7 +761,6 @@ class RealExecutor:
             output('目标 fastboot 设备：' + self._serial + '\n')
 
     def execute(self, step, cancel_event, output):
-        from windows_executor import ProcessTree
         step = self._secure_step(step)
         argv = self.command(step)
         download = step['id'].startswith('prepare-')
